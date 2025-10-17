@@ -31,6 +31,7 @@ import random
 import subprocess
 import signal
 import stat
+import json
 
 from sympy.core.cache import clear_cache
 from sympy.core.compatibility import exec_, PY3, string_types, range
@@ -518,8 +519,14 @@ def _test(*paths, **kwargs):
     blacklist = convert_to_native_paths(blacklist)
     fast_threshold = kwargs.get('fast_threshold', None)
     slow_threshold = kwargs.get('slow_threshold', None)
+    json_results_path = kwargs.get("json_results_path", None)
+    json_results_stdout = kwargs.get("json_results_stdout", False)
+    json_results_include_timings = kwargs.get("json_results_include_timings", True)
     r = PyTestReporter(verbose=verbose, tb=tb, colors=colors,
-        force_colors=force_colors, split=split)
+        force_colors=force_colors, split=split,
+        json_results_path=json_results_path,
+        json_results_stdout=json_results_stdout,
+        json_results_include_timings=json_results_include_timings)
     t = SymPyTests(r, kw, post_mortem, seed,
                    fast_threshold=fast_threshold,
                    slow_threshold=slow_threshold)
@@ -726,8 +733,14 @@ def _doctest(*paths, **kwargs):
     warnings.simplefilter("error", SymPyDeprecationWarning)
     warnings.filterwarnings('error', '.*', DeprecationWarning, module='sympy.*')
 
+    json_results_path = kwargs.get("json_results_path", None)
+    json_results_stdout = kwargs.get("json_results_stdout", False)
+    json_results_include_timings = kwargs.get("json_results_include_timings", False)
     r = PyTestReporter(verbose, split=split, colors=colors,\
-                       force_colors=force_colors)
+                       force_colors=force_colors,
+                       json_results_path=json_results_path,
+                       json_results_stdout=json_results_stdout,
+                       json_results_include_timings=json_results_include_timings)
     t = SymPyDocTests(r, normal)
 
     test_files = t.get_test_files('sympy')
@@ -1885,7 +1898,8 @@ class PyTestReporter(Reporter):
     """
 
     def __init__(self, verbose=False, tb="short", colors=True,
-                 force_colors=False, split=None):
+                 force_colors=False, split=None, json_results_path=None,
+                 json_results_stdout=False, json_results_include_timings=False):
         self._verbose = verbose
         self._tb_style = tb
         self._colors = colors
@@ -1909,6 +1923,23 @@ class PyTestReporter(Reporter):
         # things on the screen), without the need for any readline library:
         self._write_pos = 0
         self._line_wrap = False
+
+        # JSON results configuration (can also be set via env vars)
+        if json_results_path is None:
+            json_results_path = os.getenv("SYMPY_TEST_JSON_PATH", None)
+        if not json_results_stdout:
+            json_results_stdout = os.getenv("SYMPY_TEST_JSON_STDOUT", "").lower() in ("1", "true", "yes")
+        if not json_results_include_timings:
+            json_results_include_timings = os.getenv("SYMPY_TEST_JSON_INCLUDE_TIMINGS", "").lower() in ("1", "true", "yes")
+        self._json_results_path = json_results_path
+        self._json_results_stdout = json_results_stdout
+        self._json_results_include_timings = json_results_include_timings
+        self._file_results = {}
+        self._file_durations_s = {}
+        self._test_durations_s = {}
+        self._active_file_start_time = None
+        self._active_test_start_time = None
+        self._active_test_name_override = None
 
     def root_dir(self, dir):
         self._root_dir = dir
@@ -2208,12 +2239,39 @@ class PyTestReporter(Reporter):
             len(self._failed_doctest) == 0
         if not ok:
             self.write("DO *NOT* COMMIT!\n")
+        # Emit JSON mapping if requested
+        if self._json_results_path or self._json_results_stdout:
+            try:
+                if self._json_results_include_timings:
+                    payload = {
+                        "results": self._file_results,
+                        "file_durations_s": self._file_durations_s,
+                        "test_durations_s": self._test_durations_s,
+                    }
+                else:
+                    payload = self._file_results
+                json_text = json.dumps(payload, indent=2, sort_keys=True)
+                if self._json_results_path:
+                    if PY3:
+                        with open(self._json_results_path, 'w', encoding='utf-8') as _jf:
+                            _jf.write(json_text)
+                            _jf.write("\n")
+                    else:
+                        with open(self._json_results_path, 'w') as _jf:
+                            _jf.write(json_text)
+                            _jf.write("\n")
+                if self._json_results_stdout:
+                    print(json_text)
+            except Exception:
+                # Avoid breaking normal output on JSON errors
+                pass
         return ok
 
     def entering_filename(self, filename, n):
         rel_name = filename[len(self._root_dir) + 1:]
         self._active_file = rel_name
         self._active_file_error = False
+        self._active_file_start_time = time.time()
         self.write(rel_name)
         self.write("[%d] " % n)
 
@@ -2223,37 +2281,73 @@ class PyTestReporter(Reporter):
             self.write("[FAIL]", "Red", align="right")
         else:
             self.write("[OK]", "Green", align="right")
+        # Save per-file status for optional JSON output
+        status = "fail" if self._active_file_error else "pass"
+        self._file_results[self._active_file] = status
+        # Record per-file duration (seconds)
+        if self._active_file_start_time is not None:
+            try:
+                self._file_durations_s[self._active_file] = time.time() - self._active_file_start_time
+            finally:
+                self._active_file_start_time = None
         self.write("\n")
         if self._verbose:
             self.write("\n")
 
     def entering_test(self, f):
         self._active_f = f
+        self._active_test_start_time = time.time()
         if self._verbose:
             self.write("\n" + f.__name__ + " ")
 
+    def entering_test_name(self, name):
+        self._active_test_name_override = name
+        self._active_test_start_time = time.time()
+
+    def _record_active_test_duration(self):
+        if self._active_test_start_time is None:
+            return
+        try:
+            test_name = None
+            if self._active_test_name_override is not None:
+                test_name = self._active_test_name_override
+            elif hasattr(self, '_active_f') and hasattr(self._active_f, '__name__'):
+                test_name = self._active_f.__name__
+            if test_name and getattr(self, '_active_file', None):
+                if self._active_file not in self._test_durations_s:
+                    self._test_durations_s[self._active_file] = {}
+                self._test_durations_s[self._active_file][test_name] = time.time() - self._active_test_start_time
+        finally:
+            self._active_test_start_time = None
+            self._active_test_name_override = None
+
     def test_xfail(self):
+        self._record_active_test_duration()
         self._xfailed += 1
         self.write("f", "Green")
 
     def test_xpass(self, v):
+        self._record_active_test_duration()
         message = str(v)
         self._xpassed.append((self._active_file, message))
         self.write("X", "Green")
 
     def test_fail(self, exc_info):
+        self._record_active_test_duration()
         self._failed.append((self._active_file, self._active_f, exc_info))
         self.write("F", "Red")
         self._active_file_error = True
 
     def doctest_fail(self, name, error_msg):
         # the first line contains "******", remove it:
+        self._record_active_test_duration()
         error_msg = "\n".join(error_msg.split("\n")[1:])
         self._failed_doctest.append((name, error_msg))
         self.write("F", "Red")
         self._active_file_error = True
 
     def test_pass(self, char="."):
+        self._record_active_test_duration()
         self._passed += 1
         if self._verbose:
             self.write("ok", "Green")
@@ -2261,6 +2355,7 @@ class PyTestReporter(Reporter):
             self.write(char, "Green")
 
     def test_skip(self, v=None):
+        self._record_active_test_duration()
         char = "s"
         self._skipped += 1
         if v is not None:
@@ -2279,6 +2374,7 @@ class PyTestReporter(Reporter):
         self.write(char, "Blue")
 
     def test_exception(self, exc_info):
+        self._record_active_test_duration()
         self._exceptions.append((self._active_file, self._active_f, exc_info))
         self.write("E", "Red")
         self._active_file_error = True

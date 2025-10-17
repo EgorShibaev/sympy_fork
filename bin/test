@@ -82,6 +82,12 @@ parser.add_option('--split', action="store", type='str', default=None,
 parser.add_option('--rerun', action="store", dest="rerun",
                   default=0, help="Number of times to rerun the specified tests",
                   type='int')
+parser.add_option('--json-results-path', action="store", dest="json_results_path",
+                  default="sympy_test_results.json", help="Path to save JSON results to")
+parser.add_option('--json-results-stdout', action="store_true", dest="json_results_stdout",
+                  default=False, help="Print JSON results to stdout")
+parser.add_option('--json-results-include-timings', action="store_true", dest="json_results_include_timings",
+                  default=True, help="Include timings in JSON results")
 parser.set_usage("test [options ...] [tests ...]")
 parser.epilog = """\
 "options" are any of the options above. "tests" are 0 or more glob strings of \
@@ -109,7 +115,9 @@ ok = sympy.test(*args, verbose=options.verbose, kw=options.kw,
     force_colors=options.force_colors, sort=options.sort,
     seed=options.seed, slow=options.slow, timeout=options.timeout,
     subprocess=options.subprocess, enhance_asserts=options.enhance_asserts,
-    split=options.split, rerun=options.rerun)
+    split=options.split, rerun=options.rerun,
+    json_results_path=options.json_results_path,
+    json_results_stdout=options.json_results_stdout)
 
 if ok:
     sys.exit(0)
