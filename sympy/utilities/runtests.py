@@ -2246,7 +2246,7 @@ class PyTestReporter(Reporter):
                     payload = {
                         "results": self._file_results,
                         "file_durations_s": self._file_durations_s,
-                        "test_durations_s": self._test_durations_s,
+                        # "test_durations_s": self._test_durations_s,
                     }
                 else:
                     payload = self._file_results

@@ -85,7 +85,7 @@ parser.add_option('--rerun', action="store", dest="rerun",
 parser.add_option('--json-results-path', action="store", dest="json_results_path",
                   default="sympy_test_results.json", help="Path to save JSON results to")
 parser.add_option('--json-results-stdout', action="store_true", dest="json_results_stdout",
-                  default=False, help="Print JSON results to stdout")
+                  default=True, help="Print JSON results to stdout")
 parser.add_option('--json-results-include-timings', action="store_true", dest="json_results_include_timings",
                   default=True, help="Include timings in JSON results")
 parser.set_usage("test [options ...] [tests ...]")
